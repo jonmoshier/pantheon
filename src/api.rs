@@ -1018,6 +1018,7 @@ async fn collect_anthropic_stream(
 
 // ── OpenAI-compatible streaming ───────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_openai_compat(
     base_url: String,
     api_key: String,
@@ -1044,6 +1045,7 @@ pub async fn stream_openai_compat(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn openai_loop(
     base_url: String,
     api_key: String,
