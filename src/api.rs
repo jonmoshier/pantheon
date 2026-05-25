@@ -1427,7 +1427,10 @@ mod tests {
         let big = "x".repeat(MAX_TOOL_RESULT_CHARS + 100);
         let result = truncate_tool_output(&big);
         // The first 8000 chars should be intact
-        assert_eq!(&result[..MAX_TOOL_RESULT_CHARS], "x".repeat(MAX_TOOL_RESULT_CHARS));
+        assert_eq!(
+            &result[..MAX_TOOL_RESULT_CHARS],
+            "x".repeat(MAX_TOOL_RESULT_CHARS)
+        );
         // The suffix should explain the truncation
         let suffix = &result[MAX_TOOL_RESULT_CHARS..];
         assert!(suffix.contains("truncated"), "suffix was: {suffix:?}");
