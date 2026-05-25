@@ -15,6 +15,8 @@ pub enum StreamEvent {
     Error(String),
 }
 
+const MAX_TOOL_RESULT_CHARS: usize = 8_000;
+
 // ── Anthropic tool call (collected during streaming) ─────────────────────────
 
 struct AnthropicToolCall {
@@ -145,6 +147,19 @@ fn validate_tool_input(name: &str, input: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Truncate tool result output before storing in history so large file reads
+/// don't bloat every subsequent API call.
+fn truncate_tool_output(output: &str) -> String {
+    if output.len() > MAX_TOOL_RESULT_CHARS {
+        format!(
+            "{}\n... (truncated to {MAX_TOOL_RESULT_CHARS} chars for context window)",
+            &output[..MAX_TOOL_RESULT_CHARS]
+        )
+    } else {
+        output.to_string()
+    }
 }
 
 async fn run_tool(
@@ -853,6 +868,20 @@ async fn anthropic_loop(
     let mut all_messages = initial_messages;
     let mut new_msgs: Vec<Value> = Vec::new();
     let system = system_prompt(system_prompt_path);
+    // Wrap system as a single text block with a cache breakpoint, and put a
+    // matching breakpoint on the last tool definition. This lets Anthropic
+    // serve everything up through the tools block from the prompt cache —
+    // cached input tokens don't count against the per-minute input TPM limit
+    // and are billed at ~10% of the normal rate.
+    let system_blocks = json!([{
+        "type": "text",
+        "text": system,
+        "cache_control": {"type": "ephemeral"},
+    }]);
+    let mut tools = anthropic_tool_defs();
+    if let Some(last) = tools.last_mut() {
+        last["cache_control"] = json!({"type": "ephemeral"});
+    }
     let mut iterations = 0;
 
     loop {
@@ -874,9 +903,9 @@ async fn anthropic_loop(
             .json(&json!({
                 "model": model,
                 "max_tokens": 8096,
-                "system": system,
+                "system": system_blocks,
                 "messages": all_messages,
-                "tools": anthropic_tool_defs(),
+                "tools": tools,
                 "stream": true,
             }))
             .send()
@@ -922,6 +951,7 @@ async fn anthropic_loop(
         for tc in &calls {
             let input: Value = serde_json::from_str(&tc.input_json).unwrap_or(Value::Null);
             let output = run_tool(&tc.name, &input, tx, confirm_rx).await;
+            let output = truncate_tool_output(&output);
             results.push(json!({"type": "tool_result", "tool_use_id": tc.id, "content": output}));
         }
         let results_msg = json!({"role": "user", "content": results});
@@ -1152,6 +1182,7 @@ async fn openai_loop(
                 }
             };
             let output = run_tool(&tc.name, &args, tx, confirm_rx).await;
+            let output = truncate_tool_output(&output);
             let tool_msg = json!({
                 "role": "tool",
                 "tool_call_id": tc.id,
@@ -1381,6 +1412,31 @@ mod tests {
         let result = truncate("hello world", 5);
         assert!(result.starts_with("hello"));
         assert!(result.contains("truncated"));
+    }
+
+    // ── truncate_tool_output ─────────────────────────────────────────────────
+
+    #[test]
+    fn truncate_tool_output_under_limit() {
+        let s = "hello world";
+        assert_eq!(truncate_tool_output(s), s);
+    }
+
+    #[test]
+    fn truncate_tool_output_over_limit() {
+        let big = "x".repeat(MAX_TOOL_RESULT_CHARS + 100);
+        let result = truncate_tool_output(&big);
+        // The first 8000 chars should be intact
+        assert_eq!(
+            &result[..MAX_TOOL_RESULT_CHARS],
+            "x".repeat(MAX_TOOL_RESULT_CHARS)
+        );
+        // The suffix should explain the truncation
+        let suffix = &result[MAX_TOOL_RESULT_CHARS..];
+        assert!(suffix.contains("truncated"), "suffix was: {suffix:?}");
+        assert!(suffix.contains("context window"), "suffix was: {suffix:?}");
+        // Result should be longer than the limit
+        assert!(result.len() > MAX_TOOL_RESULT_CHARS);
     }
 
     // ── is_blocked_ip ────────────────────────────────────────────────────────
