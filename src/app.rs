@@ -825,11 +825,32 @@ mod tests {
 // Fallback: ~100K tokens at 4 chars/token, used when a model has no context_window set.
 const MAX_CONTEXT_CHARS: usize = 400_000;
 
+// Anthropic messages carry `content` as either a string (plain user text) or
+// an array of blocks (`text`, `tool_use`, `tool_result`). The trimmer needs to
+// see both — measuring only `as_str()` reports 0 bytes for every tool-using
+// turn, so the cap never trips on the messages that are actually big.
+fn message_content_len(m: &Value) -> usize {
+    match &m["content"] {
+        Value::String(s) => s.len(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .map(|b| {
+                let text = b["text"].as_str().map(str::len).unwrap_or(0);
+                let result = b["content"].as_str().map(str::len).unwrap_or(0);
+                let input = if b["input"].is_null() {
+                    0
+                } else {
+                    b["input"].to_string().len()
+                };
+                text + result + input
+            })
+            .sum(),
+        _ => 0,
+    }
+}
+
 fn trim_to_context_limit(msgs: Vec<Value>, max_chars: usize) -> (Vec<Value>, usize) {
-    let total: usize = msgs
-        .iter()
-        .map(|m| m["content"].as_str().unwrap_or("").len())
-        .sum();
+    let total: usize = msgs.iter().map(message_content_len).sum();
     if total <= max_chars {
         return (msgs, 0);
     }
@@ -838,10 +859,7 @@ fn trim_to_context_limit(msgs: Vec<Value>, max_chars: usize) -> (Vec<Value>, usi
     let original_len = msgs.len();
     let mut trimmed = msgs;
     while trimmed.len() > 1 {
-        let total: usize = trimmed
-            .iter()
-            .map(|m| m["content"].as_str().unwrap_or("").len())
-            .sum();
+        let total: usize = trimmed.iter().map(message_content_len).sum();
         if total <= max_chars {
             break;
         }
